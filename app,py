@@ -1,0 +1,272 @@
+from flask import Flask, render_template, request, jsonify, send_file, session
+from flask_socketio import SocketIO, emit
+import torch
+import torch.nn as nn
+from PIL import Image
+import numpy as np
+import io
+import base64
+import os
+import time
+import threading
+import uuid
+from datetime import datetime
+import json
+from enhanced_train_gan import EnhancedGenerator, setup_cuda_optimization
+
+app = Flask(__name__)
+app.config['SECRET_KEY'] = 'your-secret-key-here'
+socketio = SocketIO(app, cors_allowed_origins="*")
+
+class ImageGeneratorApp:
+    def __init__(self):
+        self.device = setup_cuda_optimization()
+        self.generator = None
+        self.model_loaded = False
+        self.generation_queue = []
+        self.active_generations = {}
+        self.load_model()
+        
+        # Create directories
+        os.makedirs('static/generated', exist_ok=True)
+        os.makedirs('static/temp', exist_ok=True)
+        
+    def load_model(self):
+        """Load the trained generator model"""
+        try:
+            if os.path.exists("enhanced_gan_checkpoint.pth"):
+                self.generator = EnhancedGenerator(256, 3).to(self.device)
+                checkpoint = torch.load("enhanced_gan_checkpoint.pth", map_location=self.device)
+                self.generator.load_state_dict(checkpoint['generator_state_dict'])
+                self.generator.eval()
+                self.model_loaded = True
+                print("✅ Enhanced model loaded successfully!")
+            else:
+                print("❌ No trained model found!")
+                self.model_loaded = False
+        except Exception as e:
+            print(f"❌ Failed to load model: {str(e)}")
+            self.model_loaded = False
+    
+    def generate_images(self, params):
+        """Generate images with given parameters"""
+        if not self.model_loaded:
+            return {"error": "Model not loaded"}
+        
+        try:
+            num_images = params.get('num_images', 4)
+            style_factor = params.get('style_factor', 1.0)
+            seed = params.get('seed', None)
+            session_id = params.get('session_id', 'default')
+            
+            if seed is not None:
+                torch.manual_seed(seed)
+                np.random.seed(seed)
+            
+            # Generate images in batches
+            batch_size = min(8, num_images)  # RTX 3050 optimization
+            generated_images = []
+            
+            with torch.no_grad():
+                for i in range(0, num_images, batch_size):
+                    current_batch = min(batch_size, num_images - i)
+                    
+                    # Emit progress update
+                    progress = (i / num_images) * 100
+                    socketio.emit('generation_progress', {
+                        'progress': progress,
+                        'message': f'Generating batch {i//batch_size + 1}...'
+                    }, room=session_id)
+                    
+                    # Generate noise
+                    noise = torch.randn(current_batch, 256, 1, 1, device=self.device) * style_factor
+                    
+                    # Generate images
+                    fake_images = self.generator(noise)
+                    fake_images = fake_images * 0.5 + 0.5
+                    fake_images = torch.clamp(fake_images, 0, 1)
+                    
+                    # Convert to base64 for web display
+                    for j in range(current_batch):
+                        img_np = fake_images[j].permute(1, 2, 0).cpu().numpy()
+                        img_pil = Image.fromarray((img_np * 255).astype(np.uint8))
+                        
+                        # Save image
+                        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                        filename = f"generated_{timestamp}_{len(generated_images):03d}.png"
+                        filepath = os.path.join('static/generated', filename)
+                        img_pil.save(filepath)
+                        
+                        # Convert to base64
+                        buffer = io.BytesIO()
+                        img_pil.save(buffer, format='PNG')
+                        img_base64 = base64.b64encode(buffer.getvalue()).decode()
+                        
+                        generated_images.append({
+                            'image': img_base64,
+                            'filename': filename,
+                            'filepath': filepath
+                        })
+                    
+                    # Memory cleanup
+                    torch.cuda.empty_cache()
+            
+            # Final progress update
+            socketio.emit('generation_progress', {
+                'progress': 100,
+                'message': 'Generation complete!'
+            }, room=session_id)
+            
+            return {
+                'success': True,
+                'images': generated_images,
+                'count': len(generated_images)
+            }
+            
+        except Exception as e:
+            return {"error": str(e)}
+    
+    def get_system_info(self):
+        """Get system information"""
+        info = {
+            'model_loaded': self.model_loaded,
+            'device': str(self.device),
+            'cuda_available': torch.cuda.is_available()
+        }
+        
+        if torch.cuda.is_available():
+            info.update({
+                'gpu_name': torch.cuda.get_device_name(0),
+                'gpu_memory_total': f"{torch.cuda.get_device_properties(0).total_memory / 1024**3:.1f} GB",
+                'gpu_memory_used': f"{torch.cuda.memory_allocated() / 1024**3:.2f} GB",
+                'gpu_memory_cached': f"{torch.cuda.memory_reserved() / 1024**3:.2f} GB"
+            })
+        
+        return info
+
+# Initialize the generator app
+generator_app = ImageGeneratorApp()
+
+@app.route('/')
+def index():
+    """Main page"""
+    return render_template('index.html')
+
+@app.route('/api/system_info')
+def system_info():
+    """Get system information"""
+    return jsonify(generator_app.get_system_info())
+
+@app.route('/api/generate', methods=['POST'])
+def generate():
+    """Generate images API endpoint"""
+    try:
+        data = request.get_json()
+        
+        # Add session ID for progress tracking
+        data['session_id'] = session.get('session_id', str(uuid.uuid4()))
+        session['session_id'] = data['session_id']
+        
+        # Start generation in background thread
+        def generate_async():
+            result = generator_app.generate_images(data)
+            socketio.emit('generation_complete', result, room=data['session_id'])
+        
+        thread = threading.Thread(target=generate_async)
+        thread.daemon = True
+        thread.start()
+        
+        return jsonify({
+            'success': True,
+            'message': 'Generation started',
+            'session_id': data['session_id']
+        })
+        
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/download/<filename>')
+def download_image(filename):
+    """Download generated image"""
+    try:
+        filepath = os.path.join('static/generated', filename)
+        if os.path.exists(filepath):
+            return send_file(filepath, as_attachment=True)
+        else:
+            return jsonify({'error': 'File not found'}), 404
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/gallery')
+def gallery():
+    """Get gallery of generated images"""
+    try:
+        generated_dir = 'static/generated'
+        if not os.path.exists(generated_dir):
+            return jsonify({'images': []})
+        
+        images = []
+        for filename in sorted(os.listdir(generated_dir), reverse=True)[:50]:  # Last 50 images
+            if filename.endswith(('.png', '.jpg', '.jpeg')):
+                filepath = os.path.join(generated_dir, filename)
+                stat = os.stat(filepath)
+                images.append({
+                    'filename': filename,
+                    'url': f'/static/generated/{filename}',
+                    'size': f"{stat.st_size / 1024:.1f} KB",
+                    'created': datetime.fromtimestamp(stat.st_ctime).strftime('%Y-%m-%d %H:%M:%S')
+                })
+        
+        return jsonify({'images': images})
+        
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/clear_gallery', methods=['POST'])
+def clear_gallery():
+    """Clear all generated images"""
+    try:
+        generated_dir = 'static/generated'
+        if os.path.exists(generated_dir):
+            for filename in os.listdir(generated_dir):
+                if filename.endswith(('.png', '.jpg', '.jpeg')):
+                    os.remove(os.path.join(generated_dir, filename))
+        
+        return jsonify({'success': True, 'message': 'Gallery cleared'})
+        
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@socketio.on('connect')
+def handle_connect():
+    """Handle client connection"""
+    session_id = str(uuid.uuid4())
+    session['session_id'] = session_id
+    emit('connected', {'session_id': session_id})
+    print(f"Client connected: {session_id}")
+
+@socketio.on('disconnect')
+def handle_disconnect():
+    """Handle client disconnection"""
+    session_id = session.get('session_id')
+    if session_id:
+        print(f"Client disconnected: {session_id}")
+
+@socketio.on('join_room')
+def handle_join_room(data):
+    """Join a room for progress updates"""
+    session_id = data.get('session_id')
+    if session_id:
+        session['session_id'] = session_id
+        emit('joined_room', {'session_id': session_id})
+
+if __name__ == '__main__':
+    print("🎨 Enhanced AI Image Generator Web App")
+    print("=" * 50)
+    print(f"🖥️ System: {generator_app.get_system_info()}")
+    print("🌐 Starting web server...")
+    print("📱 Open http://localhost:5000 in your browser")
+    print("=" * 50)
+    
+    # Run the app
+    socketio.run(app, host='0.0.0.0', port=5000, debug=True)

@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>🎨 Enhanced AI Image Generator</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            color: #333;
+        }
+
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+
+        .header {
+            text-align: center;
+            margin-bottom: 30px;
+            color: white;
+        }
+
+        .header h1 {
+            font-size: 3em;
+            margin-bottom: 10px;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.3);
+        }
+
+        .header p {
+            font-size: 1.2em;
+            opacity: 0.9;
+        }
+
+        .main-content {
+            display: grid;
+            grid-template-columns: 350px 1fr;
+            gap: 30px;
+            margin-bottom: 30px;
+        }
+
+        .control-panel {
+            background: rgba(255, 255, 255, 0.95);
+            border-radius: 15px;
+            padding: 25px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.2);
+            height: fit-content;
+            backdrop-filter: blur(10px);
+        }
+
+        .control-group {
+            margin-bottom: 20px;
+        }
+
+        .control-group label {
+            display: block;
+            margin-bottom: 8px;
+            font-weight: 600;
+            color: #555;
+        }
+
+        .control-group input,
+        .control-group select {
+            width: 100%;
+            padding: 12px;
+            border: 2px solid #e0e0e0;
+            border-radius: 8px;
+            font-size: 16px;
+            transition: border-color 0.3s;
+        }
+
+        .control-group input:focus,
+        .control-group select:focus {
+            outline: none;
+            border-color: #667eea;
+        }
+
+        .slider-container {
+            position: relative;
+        }
+
+        .slider {
+            width: 100%;
+            height: 8px;
+            border-radius: 4px;
+            background: #e0e0e0;
+            outline: none;
+            -webkit-appearance: none;
+        }
+
+        .slider::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 20px;
+            height: 20px;
+            border-radius: 50%;
+            background: #667eea;
+            cursor: pointer;
+        }
+
+        .slider-value {
+            position: absolute;
+            right: 0;
+            top: -25px;
+            background: #667eea;
+            color: white;
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-size: 12px;
+        }
+
+        .generate-btn {
+            width: 100%;
+            padding: 15px;
+            background: linear-gradient(45deg, #667eea, #764ba2);
+            color: white;
+            border: none;
+            border-radius: 10px;
+            font-size: 18px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s;
+            margin-bottom: 15px;
+        }
+
+        .generate-btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(0,0,0,0.2);
+        }
+
+        .generate-btn:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+            transform: none;
+        }
+
+        .progress-container {
+            margin-bottom: 15px;
+        }
+
+        .progress-bar {
+            width: 100%;
+            height: 8px;
+            background: #e0e0e0;
+            border-radius: 4px;
+            overflow: hidden;
+        }
+
+        .progress-fill {
+            height: 100%;
+            background: linear-gradient(45deg, #667eea, #764ba2);
+            width: 0%;
+            transition: width 0.3s;
+        }
+
+        .progress-text {
+            text-align: center;
+            margin-top: 5px;
+            font-size: 14px;
+            color: #666;
+        }
+
+        .system-info {
+            background: rgba(0,0,0,0.1);
+            padding: 15px;
+            border-radius: 8px;
+            margin-top: 20px;
+        }
+
+        .system-info h3 {
+            margin-bottom: 10px;
+            color: #333;
+        }
+
+        .system-info p {
+            margin: 5px 0;
+            font-size: 14px;
+            color: #666;
+        }
+
+        .results-area {
+            background: rgba(255, 255, 255, 0.95);
+            border-radius: 15px;
+            padding: 25px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.2);
+            backdrop-filter: blur(10px);
+        }
+
+        .results-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+        }
+
+        .results-header h2 {
+            color: #333;
+        }
+
+        .clear-btn {
+            padding: 8px 16px;
+            background: #f44336;
+            color: white;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+
+        .clear-btn:hover {
+            background: #d32f2f;
+        }
+
+        .image-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+            gap: 20px;
+        }
+
+        .image-card {
+            background: white;
+            border-radius: 10px;
+            overflow: hidden;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.1);
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+
+        .image-card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 8px 25px rgba(0,0,0,0.15);
+        }
+
+        .image-card img {
+            width: 100%;
+            height: 200px;
+            object-fit: cover;
+        }
+
+        .image-card-footer {
+            padding: 15px;
+        }
+
+        .download-btn {
+            width: 100%;
+            padding: 8px;
+            background: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+
+        .download-btn:hover {
+            background: #45a049;
+        }
+
+        .loading {
+            text-align: center;
+            padding: 40px;
+            color: #666;
+        }
+
+        .loading-spinner {
+            border: 4px solid #f3f3f3;
+            border-top: 4px solid #667eea;
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+            margin: 0 auto 20px;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+        .error {
+            background: #ffebee;
+            color: #c62828;
+            padding: 15px;
+            border-radius: 8px;
+            margin: 20px 0;
+            border-left: 4px solid #c62828;
+        }
+
+        .success {
+            background: #e8f5e8;
+            color: #2e7d32;
+            padding: 15px;
+            border-radius: 8px;
+            margin: 20px 0;
+            border-left: 4px solid #2e7d32;
+        }
+
+        .tabs {
+            display: flex;
+            margin-bottom: 20px;
+            border-bottom: 2px solid #e0e0e0;
+        }
+
+        .tab {
+            padding: 12px 24px;
+            background: none;
+            border: none;
+            cursor: pointer;
+            font-size: 16px;
+            color: #666;
+            border-bottom: 2px solid transparent;
+            transition: all 0.3s;
+        }
+
+        .tab.active {
+            color: #667eea;
+            border-bottom-color: #667eea;
+        }
+
+        .tab-content {
+            display: none;
+        }
+
+        .tab-content.active {
+            display: block;
+        }
+
+        @media (max-width: 768px) {
+            .main-content {
+                grid-template-columns: 1fr;
+            }
+            
+            .header h1 {
+                font-size: 2em;
+            }
+            
+            .image-grid {
+                grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🎨 Enhanced AI Image Generator</h1>
+            <p>Powered by RTX 3050 | Generate beautiful, diverse images with advanced AI</p>
+        </div>
+
+        <div class="main-content">
+            <div class="control-panel">
+                <h2>🎛️ Generation Controls</h2>
+                
+                <div class="control-group">
+                    <label for="num-images">Number of Images:</label>
+                    <select id="num-images">
+                        <option value="1">1 Image</option>
+                        <option value="4" selected>4 Images</option>
+                        <option value="9">9 Images</option>
+                        <option value="16">16 Images</option>
+                        <option value="25">25 Images</option>
+                    </select>
+                </div>
+
+                <div class="control-group">
+                    <label for="style-factor">Style Influence:</label>
+                    <div class="slider-container">
+                        <input type="range" id="style-factor" class="slider" min="0.5" max="2.0" step="0.1" value="1.0">
+                        <div class="slider-value" id="style-value">1.0</div>
+                    </div>
+                </div>
+
+                <div class="control-group">
+                    <label for="seed">Seed (optional):</label>
+                    <input type="number" id="seed" placeholder="Leave empty for random">
+                </div>
+
+                <button id="generate-btn" class="generate-btn">
+                    🎨 Generate Images
+                </button>
+
+                <div class="progress-container" id="progress-container" style="display: none;">
+                    <div class="progress-bar">
+                        <div class="progress-fill" id="progress-fill"></div>
+                    </div>
+                    <div class="progress-text" id="progress-text">Initializing...</div>
+                </div>
+
+                <div class="system-info">
+                    <h3>🖥️ System Info</h3>
+                    <div id="system-info-content">Loading...</div>
+                </div>
+            </div>
+
+            <div class="results-area">
+                <div class="tabs">
+                    <button class="tab active" onclick="switchTab('generated')">Generated Images</button>
+                    <button class="tab" onclick="switchTab('gallery')">Gallery</button>
+                </div>
+
+                <div id="generated-tab" class="tab-content active">
+                    <div class="results-header">
+                        <h2>🖼️ Generated Images</h2>
+                        <button id="clear-generated" class="clear-btn">Clear Generated</button>
+                    </div>
+                    <div id="generated-images" class="image-grid">
+                        <div class="loading">
+                            <p>Click "Generate Images" to create your first AI artwork!</p>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="gallery-tab" class="tab-content">
+                    <div class="results-header">
+                        <h2>🖼️ Image Gallery</h2>
+                        <button id="clear-gallery" class="clear-btn">Clear Gallery</button>
+                    </div>
+                    <div id="gallery-images" class="image-grid">
+                        <div class="loading">
+                            <div class="loading-spinner"></div>
+                            <p>Loading gallery...</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Initialize Socket.IO
+        const socket = io();
+        let sessionId = null;
+
+        // DOM elements
+        const generateBtn = document.getElementById('generate-btn');
+        const progressContainer = document.getElementById('progress-container');
+        const progressFill = document.getElementById('progress-fill');
+        const progressText = document.getElementById('progress-text');
+        const generatedImages = document.getElementById('generated-images');
+        const galleryImages = document.getElementById('gallery-images');
+        const systemInfoContent = document.getElementById('system-info-content');
+        const styleSlider = document.getElementById('style-factor');
+        const styleValue = document.getElementById('style-value');
+
+        // Update style value display
+        styleSlider.addEventListener('input', function() {
+            styleValue.textContent = this.value;
+        });
+
+        // Socket.IO event handlers
+        socket.on('connected', function(data) {
+            sessionId = data.session_id;
+            console.log('Connected with session ID:', sessionId);
+        });
+
+        socket.on('generation_progress', function(data) {
+            progressFill.style.width = data.progress + '%';
+            progressText.textContent = data.message;
+        });
+
+        socket.on('generation_complete', function(data) {
+            progressContainer.style.display = 'none';
+            generateBtn.disabled = false;
+            generateBtn.textContent = '🎨 Generate Images';
+
+            if (data.success) {
+                displayGeneratedImages(data.images);
+                showMessage('✅ Generated ' + data.count + ' images successfully!', 'success');
+            } else {
+                showMessage('❌ Generation failed: ' + data.error, 'error');
+            }
+        });
+
+        // Generate images
+        generateBtn.addEventListener('click', function() {
+            const numImages = parseInt(document.getElementById('num-images').value);
+            const styleFactor = parseFloat(document.getElementById('style-factor').value);
+            const seed = document.getElementById('seed').value;
+
+            const params = {
+                num_images: numImages,
+                style_factor: styleFactor,
+                seed: seed ? parseInt(seed) : null
+            };
+
+            // Start generation
+            generateBtn.disabled = true;
+            generateBtn.textContent = '⏳ Generating...';
+            progressContainer.style.display = 'block';
+            progressFill.style.width = '0%';
+            progressText.textContent = 'Starting generation...';
+
+            fetch('/api/generate', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify(params)
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (!data.success) {
+                    throw new Error(data.error || 'Generation failed');
+                }
+            })
+            .catch(error => {
+                generateBtn.disabled = false;
+                generateBtn.textContent = '🎨 Generate Images';
+                progressContainer.style.display = 'none';
+                showMessage('❌ Error: ' + error.message, 'error');
+            });
+        });
+
+        // Display generated images
+        function displayGeneratedImages(images) {
+            generatedImages.innerHTML = '';
+            
+            images.forEach((imageData, index) => {
+                const imageCard = document.createElement('div');
+                imageCard.className = 'image-card';
+                
+                imageCard.innerHTML = `
+                    <img src="data:image/png;base64,${imageData.image}" alt="Generated Image ${index + 1}">
+                    <div class="image-card-footer">
+                        <button class="download-btn" onclick="downloadImage('${imageData.filename}')">
+                            💾 Download
+                        </button>
+                    </div>
+                `;
+                
+                generatedImages.appendChild(imageCard);
+            });
+        }
+
+        // Download image
+        function downloadImage(filename) {
+            const link = document.createElement('a');
+            link.href = `/api/download/${filename}`;
+            link.download = filename;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        }
+
+        // Load system info
+        function loadSystemInfo() {
+            fetch('/api/system_info')
+                .then(response => response.json())
+                .then(data => {
+                    let infoHtml = `
+                        <p><strong>Model:</strong> ${data.model_loaded ? '✅ Loaded' : '❌ Not Loaded'}</p>
+                        <p><strong>Device:</strong> ${data.device}</p>
+                    `;
+                    
+                    if (data.cuda_available) {
+                        infoHtml += `
+                            <p><strong>GPU:</strong> ${data.gpu_name}</p>
+                            <p><strong>VRAM:</strong> ${data.gpu_memory_used} / ${data.gpu_memory_total}</p>
+                        `;
+                    }
+                    
+                    systemInfoContent.innerHTML = infoHtml;
+                })
+                .catch(error => {
+                    systemInfoContent.innerHTML = '<p>❌ Failed to load system info</p>';
+                });
+        }
+
+        // Load gallery
+        function loadGallery() {
+            fetch('/api/gallery')
+                .then(response => response.json())
+                .then(data => {
+                    galleryImages.innerHTML = '';
+                    
+                    if (data.images.length === 0) {
+                        galleryImages.innerHTML = '<div class="loading"><p>No images in gallery</p></div>';
+                        return;
+                    }
+                    
+                    data.images.forEach(image => {
+                        const imageCard = document.createElement('div');
+                        imageCard.className = 'image-card';
+                        
+                        imageCard.innerHTML = `
+                            <img src="${image.url}" alt="${image.filename}">
+                            <div class="image-card-footer">
+                                <p style="font-size: 12px; margin-bottom: 8px; color: #666;">
+                                    ${image.size} • ${image.created}
+                                </p>
+                                <button class="download-btn" onclick="downloadImage('${image.filename}')">
+                                    💾 Download
+                                </button>
+                            </div>
+                        `;
+                        
+                        galleryImages.appendChild(imageCard);
+                    });
+                })
+                .catch(error => {
+                    galleryImages.innerHTML = '<div class="error">Failed to load gallery</div>';
+                });
+        }
+
+        // Tab switching
+        function switchTab(tabName) {
+            // Update tab buttons
+            document.querySelectorAll('.tab').forEach(tab => tab.classList.remove('active'));
+            event.target.classList.add('active');
+            
+            // Update tab content
+            document.querySelectorAll('.tab-content').forEach(content => content.classList.remove('active'));
+            document.getElementById(tabName + '-tab').classList.add('active');
+            
+            // Load gallery if switching to gallery tab
+            if (tabName === 'gallery') {
+                loadGallery();
+            }
+        }
+
+        // Clear functions
+        document.getElementById('clear-generated').addEventListener('click', function() {
+            generatedImages.innerHTML = '<div class="loading"><p>Click "Generate Images" to create your first AI artwork!</p></div>';
+        });
+
+        document.getElementById('clear-gallery').addEventListener('click', function() {
+            if (confirm('Are you sure you want to clear all images from the gallery?')) {
+                fetch('/api/clear_gallery', { method: 'POST' })
+                    .then(response => response.json())
+                    .then(data => {
+                        if (data.success) {
+                            loadGallery();
+                            showMessage('✅ Gallery cleared successfully!', 'success');
+                        } else {
+                            showMessage('❌ Failed to clear gallery', 'error');
+                        }
+                    });
+            }
+        });
+
+        // Show message
+        function showMessage(message, type) {
+            const messageDiv = document.createElement('div');
+            messageDiv.className = type;
+            messageDiv.textContent = message;
+            
+            document.querySelector('.results-area').insertBefore(messageDiv, document.querySelector('.tabs'));
+            
+            setTimeout(() => {
+                messageDiv.remove();
+            }, 5000);
+        }
+
+        // Initialize
+        loadSystemInfo();
+        loadGallery();
+    </script>
+</body>
+</html>

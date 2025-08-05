@@ -1,0 +1,249 @@
+import torch
+import torch.nn as nn
+from PIL import Image
+import numpy as np
+import matplotlib.pyplot as plt
+import os
+
+# Import the Generator class from train_gan.py
+class Generator(nn.Module):
+    def __init__(self, z_dim=100, channels=3, features_g=64):
+        super(Generator, self).__init__()
+        self.net = nn.Sequential(
+            # Input: N x z_dim x 1 x 1
+            self._block(z_dim, features_g * 16, 4, 1, 0),  # 4x4
+            self._block(features_g * 16, features_g * 8, 4, 2, 1),  # 8x8
+            self._block(features_g * 8, features_g * 4, 4, 2, 1),  # 16x16
+            self._block(features_g * 4, features_g * 2, 4, 2, 1),  # 32x32
+            nn.ConvTranspose2d(features_g * 2, channels, 4, 2, 1),  # 64x64
+            nn.Tanh()
+        )
+
+    def _block(self, in_channels, out_channels, kernel_size, stride, padding):
+        return nn.Sequential(
+            nn.ConvTranspose2d(in_channels, out_channels, kernel_size, stride, padding, bias=False),
+            nn.BatchNorm2d(out_channels),
+            nn.ReLU(True)
+        )
+
+    def forward(self, x):
+        return self.net(x)
+
+class InteractiveImageGenerator:
+    def __init__(self, model_path="generator.pth"):
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.z_dim = 100
+        
+        # Load the trained generator
+        self.generator = Generator(self.z_dim, 3).to(self.device)
+        
+        if os.path.exists(model_path):
+            self.generator.load_state_dict(torch.load(model_path, map_location=self.device))
+            self.generator.eval()
+            print(f"✅ Loaded trained model from {model_path}")
+        else:
+            print(f"❌ Model file {model_path} not found. Please train the model first.")
+            return
+    
+    def generate_single_image(self, seed=None):
+        """Generate a single image with optional seed for reproducibility"""
+        if seed is not None:
+            torch.manual_seed(seed)
+            np.random.seed(seed)
+        
+        with torch.no_grad():
+            noise = torch.randn(1, self.z_dim, 1, 1).to(self.device)
+            fake_image = self.generator(noise)
+            
+            # Denormalize
+            fake_image = fake_image * 0.5 + 0.5
+            fake_image = torch.clamp(fake_image, 0, 1)
+            
+            # Convert to PIL Image
+            img_np = fake_image[0].permute(1, 2, 0).cpu().numpy()
+            img_pil = Image.fromarray((img_np * 255).astype(np.uint8))
+            
+            return img_pil, seed if seed is not None else "random"
+    
+    def generate_batch(self, num_images=9, save_grid=True):
+        """Generate a batch of images and optionally save as grid"""
+        with torch.no_grad():
+            noise = torch.randn(num_images, self.z_dim, 1, 1).to(self.device)
+            fake_images = self.generator(noise)
+            
+            # Denormalize
+            fake_images = fake_images * 0.5 + 0.5
+            fake_images = torch.clamp(fake_images, 0, 1)
+            
+            # Convert to numpy for display
+            images = []
+            for i in range(num_images):
+                img_np = fake_images[i].permute(1, 2, 0).cpu().numpy()
+                img_pil = Image.fromarray((img_np * 255).astype(np.uint8))
+                images.append(img_pil)
+            
+            if save_grid:
+                self._save_image_grid(images)
+            
+            return images
+    
+    def _save_image_grid(self, images):
+        """Save images as a grid"""
+        os.makedirs("interactive_generated", exist_ok=True)
+        
+        # Calculate grid dimensions
+        grid_size = int(np.ceil(np.sqrt(len(images))))
+        fig, axes = plt.subplots(grid_size, grid_size, figsize=(12, 12))
+        fig.suptitle("Generated Images", fontsize=16)
+        
+        for i in range(grid_size * grid_size):
+            row, col = i // grid_size, i % grid_size
+            
+            if i < len(images):
+                if grid_size == 1:
+                    axes.imshow(images[i])
+                    axes.axis('off')
+                else:
+                    axes[row, col].imshow(images[i])
+                    axes[row, col].axis('off')
+            else:
+                if grid_size > 1:
+                    axes[row, col].axis('off')
+        
+        plt.tight_layout()
+        filename = f"interactive_generated/batch_{len(os.listdir('interactive_generated')) + 1:03d}.png"
+        plt.savefig(filename, dpi=300, bbox_inches='tight')
+        plt.show()
+        print(f"Grid saved as {filename}")
+    
+    def interpolate_between_images(self, num_steps=10):
+        """Create smooth interpolation between two random points in latent space"""
+        with torch.no_grad():
+            # Generate two random noise vectors
+            noise1 = torch.randn(1, self.z_dim, 1, 1).to(self.device)
+            noise2 = torch.randn(1, self.z_dim, 1, 1).to(self.device)
+            
+            # Create interpolation steps
+            interpolated_images = []
+            for i in range(num_steps):
+                alpha = i / (num_steps - 1)
+                interpolated_noise = (1 - alpha) * noise1 + alpha * noise2
+                
+                fake_image = self.generator(interpolated_noise)
+                fake_image = fake_image * 0.5 + 0.5
+                fake_image = torch.clamp(fake_image, 0, 1)
+                
+                img_np = fake_image[0].permute(1, 2, 0).cpu().numpy()
+                img_pil = Image.fromarray((img_np * 255).astype(np.uint8))
+                interpolated_images.append(img_pil)
+            
+            # Display interpolation
+            fig, axes = plt.subplots(1, num_steps, figsize=(20, 4))
+            fig.suptitle("Latent Space Interpolation", fontsize=16)
+            
+            for i, img in enumerate(interpolated_images):
+                axes[i].imshow(img)
+                axes[i].set_title(f"Step {i+1}")
+                axes[i].axis('off')
+            
+            plt.tight_layout()
+            plt.savefig("interactive_generated/interpolation.png", dpi=300, bbox_inches='tight')
+            plt.show()
+            print("Interpolation saved as 'interactive_generated/interpolation.png'")
+            
+            return interpolated_images
+    
+    def generate_with_style_exploration(self):
+        """Generate images by exploring different regions of latent space"""
+        print("🎨 Exploring different styles in latent space...")
+        
+        # Define different "style" vectors by varying the noise characteristics
+        styles = {
+            "Smooth": lambda: torch.randn(1, self.z_dim, 1, 1).to(self.device) * 0.5,
+            "Sharp": lambda: torch.randn(1, self.z_dim, 1, 1).to(self.device) * 1.5,
+            "Balanced": lambda: torch.randn(1, self.z_dim, 1, 1).to(self.device),
+            "Extreme": lambda: torch.randn(1, self.z_dim, 1, 1).to(self.device) * 2.0,
+        }
+        
+        fig, axes = plt.subplots(2, 2, figsize=(10, 10))
+        fig.suptitle("Style Exploration", fontsize=16)
+        
+        positions = [(0, 0), (0, 1), (1, 0), (1, 1)]
+        
+        for i, (style_name, style_func) in enumerate(styles.items()):
+            with torch.no_grad():
+                noise = style_func()
+                fake_image = self.generator(noise)
+                fake_image = fake_image * 0.5 + 0.5
+                fake_image = torch.clamp(fake_image, 0, 1)
+                
+                img_np = fake_image[0].permute(1, 2, 0).cpu().numpy()
+                
+                row, col = positions[i]
+                axes[row, col].imshow(img_np)
+                axes[row, col].set_title(f"{style_name} Style")
+                axes[row, col].axis('off')
+        
+        plt.tight_layout()
+        plt.savefig("interactive_generated/style_exploration.png", dpi=300, bbox_inches='tight')
+        plt.show()
+        print("Style exploration saved as 'interactive_generated/style_exploration.png'")
+
+def interactive_menu():
+    """Interactive menu for the image generator"""
+    generator = InteractiveImageGenerator()
+    
+    if not hasattr(generator, 'generator'):
+        return
+    
+    while True:
+        print("\n🎨 Interactive Image Generator")
+        print("=" * 30)
+        print("1. Generate single image")
+        print("2. Generate batch of images")
+        print("3. Create interpolation animation")
+        print("4. Explore different styles")
+        print("5. Generate with specific seed")
+        print("6. Exit")
+        
+        choice = input("\nEnter your choice (1-6): ").strip()
+        
+        if choice == "1":
+            print("Generating single image...")
+            img, seed = generator.generate_single_image()
+            img.show()
+            print(f"Image generated with seed: {seed}")
+            
+        elif choice == "2":
+            num_images = input("Number of images to generate (default 9): ").strip()
+            num_images = int(num_images) if num_images.isdigit() else 9
+            print(f"Generating {num_images} images...")
+            generator.generate_batch(num_images)
+            
+        elif choice == "3":
+            steps = input("Number of interpolation steps (default 10): ").strip()
+            steps = int(steps) if steps.isdigit() else 10
+            print(f"Creating interpolation with {steps} steps...")
+            generator.interpolate_between_images(steps)
+            
+        elif choice == "4":
+            generator.generate_with_style_exploration()
+            
+        elif choice == "5":
+            seed = input("Enter seed number: ").strip()
+            if seed.isdigit():
+                img, _ = generator.generate_single_image(int(seed))
+                img.show()
+                print(f"Image generated with seed: {seed}")
+            else:
+                print("Invalid seed number!")
+                
+        elif choice == "6":
+            print("Goodbye! 👋")
+            break
+            
+        else:
+            print("Invalid choice! Please try again.")
+
+if __name__ == "__main__":
+    interactive_menu()
